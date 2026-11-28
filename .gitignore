@@ -1,0 +1,6 @@
+config.json
+sessions/
+uploads/
+__pycache__/
+*.pyc
+*.log

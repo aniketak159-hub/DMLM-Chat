@@ -1,0 +1,527 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>DMLM</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <style>
+    :root {
+      --bg: #0f0f10; --bg-sidebar: #141415; --bg-elevated: #1a1a1c;
+      --bg-hover: #222224; --border: #262629; --border-strong: #333338;
+      --text: #ededed; --text-dim: #a1a1a6; --text-faint: #6e6e75;
+      --accent: #7c6ee6; --accent-hover: #6a5cd8; --danger: #e5645d;
+      --success: #4cc38a; --radius: 10px;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { height: 100%; font-family: ui-sans-serif, system-ui, sans-serif; background: var(--bg); color: var(--text); overflow: hidden; }
+    .app { display: flex; height: 100vh; position: relative; }
+
+    /* Sidebar */
+    .sidebar { width: 268px; background: var(--bg-sidebar); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; transition: margin-left 0.2s; }
+    .sidebar.collapsed { margin-left: -268px; }
+    .sidebar-top { padding: 14px; }
+    .brand { display: flex; align-items: center; gap: 9px; padding: 4px 6px 12px 6px; }
+    .brand-mark { width: 26px; height: 26px; border-radius: 7px; background: var(--accent); display: grid; place-items: center; font-weight: 700; color: #fff; font-size: 13px; }
+    .btn-new { width: 100%; padding: 10px; background: #252529; border: 1px solid var(--border-strong); border-radius: 9px; color: var(--text); cursor: pointer; display: flex; align-items: center; justify-content: space-between; font-size: 14px; transition: 0.2s; }
+    .btn-new:hover { background: var(--bg-hover); }
+    .sidebar-scroll { flex: 1; overflow-y: auto; padding: 8px; }
+    .session-item { padding: 8px 12px; border-radius: 8px; cursor: pointer; margin-bottom: 2px; display: flex; align-items: center; justify-content: space-between; font-size: 14px; color: var(--text-dim); transition: 0.1s; }
+    .session-item:hover { background: var(--bg-hover); color: var(--text); }
+    .session-item.active { background: var(--bg-elevated); color: var(--text); font-weight: 500; }
+    .s-actions { display: flex; gap: 4px; opacity: 0; }
+    .session-item:hover .s-actions { opacity: 1; }
+    .sidebar-foot { border-top: 1px solid var(--border); padding: 12px; display: flex; flex-direction: column; gap: 4px; }
+    .nav-link { display: flex; align-items: center; gap: 10px; padding: 10px; color: var(--text-dim); cursor: pointer; border-radius: 8px; font-size: 14px; transition: 0.2s; }
+    .nav-link:hover { background: var(--bg-hover); color: var(--text); }
+
+    /* Main Chat */
+    .main { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+    .topbar { height: 52px; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; border-bottom: 1px solid var(--border); }
+    .topbar-title { font-size: 14px; font-weight: 500; color: var(--text-dim); flex: 1; margin-left: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .model-chip { padding: 6px 12px; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 20px; color: var(--text-dim); font-size: 12px; cursor: pointer; transition: 0.2s; }
+    .model-chip:hover { border-color: var(--accent); color: var(--text); }
+    #modelSelect {
+      background: var(--bg-elevated);
+      border: 1px solid var(--border-strong);
+      border-radius: 20px;
+      color: var(--text);
+      font-size: 12px;
+      padding: 6px 12px;
+      cursor: pointer;
+      transition: 0.2s;
+      font-family: inherit;
+    }
+    #modelSelect:hover { border-color: var(--accent); }
+
+    .messages { flex: 1; overflow-y: auto; display: flex; flex-direction: column; scroll-behavior: smooth; }
+    .messages-inner { max-width: 760px; margin: 0 auto; width: 100%; padding: 24px; display: flex; flex-direction: column; gap: 24px; }
+
+    .msg { display: flex; flex-direction: column; max-width: 85%; width: fit-content; animation: fadeIn 0.2s ease; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .msg.user { align-self: flex-end; }
+    .msg.assistant { align-self: flex-start; }
+    .bubble { padding: 10px 16px; border-radius: 16px; font-size: 15px; line-height: 1.6; white-space: pre-wrap; word-wrap: break-word; }
+    .msg.user .bubble { background: var(--bg-elevated); border: 1px solid var(--border-strong); border-bottom-right-radius: 4px; }
+    .msg.assistant .bubble { border-bottom-left-radius: 4px; color: var(--text); padding-left: 0; padding-right: 0; }
+    .msg-meta { font-size: 11px; color: var(--text-faint); margin-top: 6px; }
+    .msg.user .msg-meta { text-align: right; }
+
+    .composer-zone { padding: 10px 24px 20px; }
+    .composer { max-width: 760px; margin: 0 auto; background: var(--bg-elevated); border: 1px solid var(--border-strong); border-radius: 18px; padding: 10px 12px; display: flex; align-items: flex-end; gap: 10px; transition: border-color 0.2s; }
+    .composer:focus-within { border-color: var(--border-strong); }
+    #input { flex: 1; background: transparent; border: none; color: var(--text); outline: none; padding: 4px 0; resize: none; font-size: 15px; line-height: 1.5; font-family: inherit; max-height: 200px; }
+    .btn-round { width: 34px; height: 34px; border-radius: 10px; border: none; background: transparent; color: var(--text-dim); display: grid; place-items: center; cursor: pointer; transition: 0.2s; flex-shrink: 0; }
+    .btn-round:hover { background: var(--bg-hover); color: var(--text); }
+    .btn-send { background: var(--accent); color: white; }
+    .btn-send:hover { background: var(--accent-hover); }
+    .btn-send:disabled { background: #252529; color: var(--text-faint); cursor: default; }
+
+    /* Drawers */
+    .overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.6); z-index: 90; display: none; }
+    .overlay.show { display: block; }
+    .drawer { position: absolute; top: 0; right: 0; bottom: 0; width: 400px; max-width: 100%; background: var(--bg-sidebar); border-left: 1px solid var(--border); transform: translateX(100%); transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1); padding: 24px; z-index: 100; overflow-y: auto; display: flex; flex-direction: column; }
+    .drawer.open { transform: translateX(0); }
+    .drawer-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+    .drawer-header h2 { font-size: 18px; font-weight: 600; }
+
+    .settings-group { margin-bottom: 24px; }
+    .settings-group label { display: block; font-size: 13px; color: var(--text-dim); margin-bottom: 8px; }
+    .settings-group input { width: 100%; padding: 10px 12px; background: var(--bg); border: 1px solid var(--border-strong); border-radius: 8px; color: var(--text); font-family: monospace; outline: none; margin-bottom: 12px; }
+    .settings-group input:focus { border-color: var(--accent); }
+
+    .update-item { padding: 16px; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; margin-bottom: 12px; }
+    .update-tag { display: inline-block; padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 700; text-transform: uppercase; margin-bottom: 8px; }
+    .tag-new { background: var(--success); color: #000; }
+    .update-title { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+    .update-desc { font-size: 13px; color: var(--text-dim); line-height: 1.4; }
+
+    .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 80px); background: var(--bg-elevated); border: 1px solid var(--border-strong); color: var(--text); padding: 10px 20px; border-radius: 10px; font-size: 13px; opacity: 0; transition: 0.3s; z-index: 1000; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
+    .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    .dots { display: inline-flex; gap: 4px; padding: 8px 0; }
+    .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--text-faint); animation: pulse 1.3s infinite; }
+    @keyframes pulse { 0%, 100% { opacity: 0.3; } 50% { opacity: 1; } }
+
+    .thinking-details {
+      margin-bottom: 12px;
+      font-size: 13px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+    .thinking-details summary {
+      padding: 8px 12px;
+      cursor: pointer;
+      user-select: none;
+      font-weight: 500;
+      color: var(--text-dim);
+      background: rgba(255, 255, 255, 0.02);
+      outline: none;
+      transition: background 0.2s, color 0.2s;
+    }
+    .thinking-details summary:hover {
+      color: var(--text);
+      background: var(--bg-hover);
+    }
+    .thinking-content {
+      padding: 10px 14px;
+      font-style: italic;
+      white-space: pre-wrap;
+      color: var(--text-dim);
+      border-top: 1px solid var(--border);
+      line-height: 1.5;
+    }
+
+    ::-webkit-scrollbar { width: 6px; }
+    ::-webkit-scrollbar-thumb { background: var(--border-strong); border-radius: 3px; }
+
+    /* Empty Greeting State */
+    .empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 40px;
+      margin: auto;
+    }
+    .empty-mark {
+      width: 48px;
+      height: 48px;
+      border-radius: 12px;
+      background: var(--accent);
+      display: grid;
+      place-items: center;
+      font-weight: 700;
+      color: #fff;
+      font-size: 24px;
+      margin-bottom: 16px;
+      box-shadow: 0 8px 24px rgba(124, 110, 230, 0.3);
+    }
+    .empty h1 {
+      font-size: 28px;
+      font-weight: 600;
+      color: var(--text);
+      margin-bottom: 8px;
+      letter-spacing: -0.5px;
+    }
+    .empty p {
+      font-size: 15px;
+      color: var(--text-dim);
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <div class="overlay" id="overlay" onclick="closeDrawer()"></div>
+
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="brand"><div class="brand-mark">D</div><div class="brand-name">DMLM</div></div>
+        <button class="btn-new" onclick="createNewSession()">New Chat <span>+</span></button>
+      </div>
+      <div class="sidebar-scroll" id="sessionList"></div>
+      <div class="sidebar-foot">
+        <div class="nav-link" onclick="openDrawer('models')">🚀 Model Updates</div>
+        <div class="nav-link" onclick="openDrawer('settings')">⚙️ Settings</div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <header class="topbar">
+        <button class="btn-round" onclick="toggleSidebar()">☰</button>
+        <div class="topbar-title" id="topbarTitle">New Chat</div>
+        <select id="modelSelect" onchange="changeModel()" title="Select Model">
+          <option value="deepseek-v4.1-flash-1017-free">deepseek-v4.1-flash-1017-free</option>
+          <option value="deepseek-v4-flash-sale">deepseek-v4-flash-sale</option>
+          <option value="deepseek-v4-aoi">deepseek-v4-aoi</option>
+          <option value="claude-3.5-sonnet">claude-3.5-sonnet</option>
+          <option value="qwen4-max-free">qwen4-max-free</option>
+        </select>
+        <button class="btn-round" onclick="openDrawer('image')" title="Generate Image">🎨</button>
+      </header>
+
+      <div class="messages" id="messages"></div>
+
+      <div class="composer-zone">
+        <div class="composer">
+          <input type="file" id="fileInput" multiple style="display:none" onchange="handleFiles(this.files)">
+          <button class="btn-round" onclick="document.getElementById('fileInput').click()">📎</button>
+          <textarea id="input" rows="1" placeholder="Message DMLM..." oninput="autoGrow()" onkeydown="onKeyDown(event)"></textarea>
+          <button class="btn-round btn-send" id="sendBtn" onclick="sendMessage()" disabled>↑</button>
+        </div>
+      </div>
+    </main>
+
+    <div class="drawer" id="drawer">
+      <div class="drawer-header">
+        <h2 id="drawerTitle">Settings</h2>
+        <button class="btn-round" onclick="closeDrawer()">✕</button>
+      </div>
+      <div id="drawerContent"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script src="files_handler.js"></script>
+  <script>
+    let sessions = []; let activeId = null; let messages = []; let busy = false;
+    const MODELS = ['deepseek-v4.1-flash-1017-free', 'deepseek-v4-flash-sale', 'deepseek-v4-aoi', 'claude-3.5-sonnet', 'qwen4-max-free'];
+    let model = MODELS[0];
+
+    async function loadSessions() {
+      try {
+        const r = await fetch('/sessions');
+        sessions = await r.json();
+        renderSessionList();
+        if (sessions.length > 0) openSession(sessions[0].id);
+        else createNewSession();
+      } catch (e) { toast('Error loading sessions', true); }
+    }
+
+    async function createNewSession() {
+      if (busy) return;
+      const r = await fetch('/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: 'New chat', model: model }) });
+      const s = await r.json();
+      sessions.unshift(s);
+      openSession(s.id);
+    }
+
+    async function openSession(id) {
+      activeId = id;
+      const r = await fetch(`/sessions/${id}`);
+      const s = await r.json();
+      messages = s.messages || [];
+      model = s.model || MODELS[0];
+      document.getElementById('modelSelect').value = model;
+      renderSessionList();
+      renderMessages();
+      document.getElementById('input').focus();
+    }
+
+    async function updateActiveSession() {
+      if (!activeId) return;
+      await fetch(`/sessions/${activeId}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messages, ts: Date.now() })
+      });
+      loadSessions();
+    }
+
+    function changeModel() {
+      model = document.getElementById('modelSelect').value;
+      toast('Model: ' + model);
+    }
+
+    function renderSessionList() {
+      const list = document.getElementById('sessionList');
+      list.innerHTML = sessions.map(s => `
+        <div class="session-item ${s.id === activeId ? 'active' : ''}" onclick="openSession('${s.id}')">
+          <div style="overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1;">${s.title}</div>
+          <div class="s-actions">
+            <button class="icon-btn" onclick="event.stopPropagation(); deleteSession('${s.id}')">✕</button>
+          </div>
+        </div>
+      `).join('');
+    }
+
+    async function deleteSession(id) {
+      if (!confirm('Delete chat?')) return;
+      await fetch(`/sessions/${id}`, { method: 'DELETE' });
+      sessions = sessions.filter(s => s.id !== id);
+      if (activeId === id) loadSessions();
+      else renderSessionList();
+    }
+
+    function renderMessages() {
+      const container = document.getElementById('messages');
+      container.innerHTML = '';
+      const inner = document.createElement('div');
+      inner.className = 'messages-inner';
+
+      if (messages.length === 0) {
+        container.innerHTML = `<div class="empty"><div class="empty-mark">D</div><h1>How can I help?</h1><p>Ask anything or generate an image.</p></div>`;
+        return;
+      }
+
+      messages.forEach(m => {
+        const div = document.createElement('div');
+        div.className = 'msg ' + m.role;
+        const ts = m.ts && !isNaN(new Date(m.ts).getTime()) ? m.ts : Date.now();
+
+        let contentHtml = '';
+        if (m.reasoning) {
+          contentHtml += `<details class="thinking-details"><summary>Thought</summary><div class="thinking-content">${escapeHtml(m.reasoning)}</div></details>`;
+        }
+        contentHtml += `<div class="content-body" style="white-space:pre-wrap;">${m.content ? escapeHtml(m.content) : (m.role === 'assistant' ? '<span class="msg-meta">(empty response)</span>' : '')}</div>`;
+
+        div.innerHTML = `<div class="bubble">${contentHtml}</div><div class="msg-meta">${m.role==='user'?'You':'DMLM'} · ${new Date(ts).toLocaleString()}</div>`;
+        inner.appendChild(div);
+      });
+      container.appendChild(inner);
+      container.scrollTop = container.scrollHeight;
+    }
+
+    async function sendMessage() {
+      if (busy) return;
+      const input = document.getElementById('input');
+      const text = input.value.trim();
+      if (!text) return;
+
+      input.value = ''; autoGrow();
+      messages.push({ role: 'user', content: text, ts: Date.now() });
+      renderMessages();
+
+      busy = true;
+      document.getElementById('sendBtn').disabled = true;
+
+      const inner = document.querySelector('.messages-inner');
+      const typing = document.createElement('div');
+      typing.className = 'msg assistant';
+      typing.innerHTML = `<div class="bubble"><div class="dots"><i></i><i></i><i></i></div></div>`;
+      inner.appendChild(typing);
+
+      try {
+        const res = await fetch('/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sessionId: activeId, model: model, messages: messages.filter(m=>m.content && m.content.trim()).map(m=>({role:m.role,content:m.content})), stream: true })
+        });
+
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let full = '';
+        let thinking = '';
+        typing.querySelector('.dots').remove();
+
+        while(true) {
+          const {done, value} = await reader.read();
+          if (done) break;
+          const chunk = decoder.decode(value);
+          const lines = chunk.split('\n\n');
+          for (const l of lines) {
+            if (l.startsWith('data:')) {
+              const payload = l.slice(5).trim();
+              if (payload === '[DONE]') continue;
+              try {
+                const data = JSON.parse(payload);
+                const delta = data.choices && data.choices[0] && data.choices[0].delta;
+                if (!delta) continue;
+                let changed = false;
+                if (delta.reasoning_content) { thinking += delta.reasoning_content; changed = true; }
+                if (delta.content) { full += delta.content; changed = true; }
+                if (changed) {
+                  let displayFull = full;
+                  let displayThinking = thinking;
+
+                  // Handle <think>...</think> tags if model embeds thinking inside content
+                  const thinkMatch = displayFull.match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
+                  if (thinkMatch) {
+                    if (!displayThinking) displayThinking = thinkMatch[1].trim();
+                    displayFull = displayFull.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+                  }
+
+                  let bubbleHtml = '';
+                  if (displayThinking) {
+                    bubbleHtml += `<details class="thinking-details" open><summary>Thought</summary><div class="thinking-content">${escapeHtml(displayThinking)}</div></details>`;
+                  }
+                  if (displayFull) {
+                    bubbleHtml += `<div class="content-body" style="white-space:pre-wrap;">${escapeHtml(displayFull)}</div>`;
+                  }
+                  typing.querySelector('.bubble').innerHTML = bubbleHtml;
+                  document.getElementById('messages').scrollTop = document.getElementById('messages').scrollHeight;
+                }
+              } catch(e){}
+            }
+          }
+        }
+
+        // Collapse thinking details when streaming ends
+        const detailsElem = typing.querySelector('.thinking-details');
+        if (detailsElem) {
+          detailsElem.removeAttribute('open');
+        }
+
+        // Clean <think> tags from final saved content
+        let finalThinking = thinking;
+        let finalFull = full;
+        const finalThinkMatch = finalFull.match(/<think>([\s\S]*?)(?:<\/think>|$)/i);
+        if (finalThinkMatch) {
+          if (!finalThinking) finalThinking = finalThinkMatch[1].trim();
+          finalFull = finalFull.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+        }
+
+        messages.push({ role: 'assistant', content: finalFull, reasoning: finalThinking, ts: Date.now() });
+        await fetch(`/sessions/${activeId}`, { method: 'PUT', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ messages, ts: Date.now() }) });
+        loadSessions();
+      } catch (e) { toast('Error reaching AI', true); }
+      finally { busy = false; autoGrow(); }
+    }
+
+    function openDrawer(type) {
+      const d = document.getElementById('drawer');
+      const c = document.getElementById('drawerContent');
+      const t = document.getElementById('drawerTitle');
+      document.getElementById('overlay').classList.add('show');
+      d.classList.add('open');
+
+      if (type === 'settings') {
+        t.textContent = 'Settings';
+        c.innerHTML = `
+          <div class="settings-group">
+            <label>API Configuration</label>
+            <input type="password" id="keyIn" placeholder="Enter your Kira AI API Key">
+            <button class="btn-primary" onclick="saveKey()">Update Key</button>
+            <div id="keyStat" class="msg-meta" style="margin-top:8px">Checking status...</div>
+          </div>
+        `;
+        loadApiKeyStatus();
+      } else if (type === 'models') {
+        t.textContent = 'Model Updates';
+        c.innerHTML = `
+          <div class="update-item">
+            <span class="update-tag tag-new">New</span>
+            <div class="update-title">DeepSeek V4.1 Flash 1017 Free</div>
+            <div class="update-desc">Latest upgrade delivering smoother context, stronger coding logic, and speeds up to 132.4 TPS.</div>
+          </div>
+          <div class="update-item">
+            <span class="update-tag tag-new">New</span>
+            <div class="update-title">Qwen4 Max Free</div>
+            <div class="update-desc">Alibaba's flagship Qwen4 model with multimodal input and reasoning enabled by default.</div>
+          </div>
+          <div class="update-item">
+            <div class="update-title">Claude 3.5 Sonnet</div>
+            <div class="update-desc">High-intelligence model optimized for complex reasoning and creative tasks.</div>
+          </div>
+          <div class="update-item">
+            <div class="update-title">Image Generation v3.0</div>
+            <div class="update-desc">Kira-3.0-image now supports cinematic realism and high-fidelity textures.</div>
+          </div>
+        `;
+      } else if (type === 'image') {
+        t.textContent = 'Image Generation';
+        c.innerHTML = `
+          <div class="settings-group">
+            <label>Prompt</label>
+            <textarea id="imgP" rows="4" style="width:100%; padding:10px; background:var(--bg); border:1px solid var(--border-strong); border-radius:8px; color:white; outline:none; resize:none;">A cinematic scene at sunset</textarea>
+            <br><br>
+            <label>Aspect Ratio</label>
+            <input id="imgA" value="16:9">
+            <button class="btn-primary" id="imgBtn" onclick="genImg()">Generate Image</button>
+            <div id="imgStat" class="msg-meta" style="margin-top:8px"></div>
+            <img id="imgRes" style="width:100%; border-radius:8px; margin-top:12px; display:none">
+          </div>
+        `;
+      }
+    }
+
+    async function loadApiKeyStatus() {
+      const res = await fetch('/settings');
+      const data = await res.json();
+      document.getElementById('keyStat').textContent = data.api_key_set ? 'Status: Key configured (' + data.api_key_masked + ')' : 'Status: No key set';
+    }
+
+    async function saveKey() {
+      const key = document.getElementById('keyIn').value.trim();
+      if (!key) return;
+      await fetch('/settings', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ api_key: key }) });
+      document.getElementById('keyIn').value = '';
+      loadApiKeyStatus();
+      toast('API key updated');
+    }
+
+    async function genImg() {
+      const p = document.getElementById('imgP').value;
+      const a = document.getElementById('imgA').value;
+      const btn = document.getElementById('imgBtn');
+      const res = document.getElementById('imgRes');
+      btn.disabled = true;
+      document.getElementById('imgStat').textContent = 'Generating...';
+      try {
+        await fetch('/kira', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ prompt: p, aspect: a }) });
+        res.src = '/output.png?t=' + Date.now();
+        res.style.display = 'block';
+        document.getElementById('imgStat').textContent = 'Done!';
+      } catch(e){ document.getElementById('imgStat').textContent = 'Error'; }
+      finally { btn.disabled = false; }
+    }
+
+    function closeDrawer() {
+      document.getElementById('drawer').classList.remove('open');
+      document.getElementById('overlay').classList.remove('show');
+    }
+    function toggleSidebar() { document.getElementById('sidebar').classList.toggle('collapsed'); }
+    function autoGrow() { const ta = document.getElementById('input'); ta.style.height = 'auto'; ta.style.height = Math.min(ta.scrollHeight, 200) + 'px'; document.getElementById('sendBtn').disabled = ta.value.trim().length === 0 || busy; }
+    function onKeyDown(e) { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }
+    function toast(m, err) { const t = document.getElementById('toast'); t.textContent = m; t.className = 'toast show' + (err?' err':''); setTimeout(()=>t.className='toast', 3000); }
+    function escapeHtml(t) { const d = document.createElement('div'); d.textContent = t; return d.innerHTML; }
+
+    loadSessions();
+  </script>
+</body>
+</html>
