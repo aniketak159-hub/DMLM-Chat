@@ -1,6 +1,9 @@
 config.json
 sessions/
 uploads/
+data/
+*.txt
 __pycache__/
 *.pyc
 *.log
+
