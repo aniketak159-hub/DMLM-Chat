@@ -60,6 +60,8 @@ def mask_key(key):
     return key[:10] + '...' + key[-4:]
 
 def get_api_key():
+    if os.environ.get('KIRA_API_KEY'): return os.environ.get('KIRA_API_KEY')
+    if os.environ.get('API_KEY'): return os.environ.get('API_KEY')
     cfg = load_config()
     if len(sys.argv) > 1: return sys.argv[1]
     return cfg.get('api_key', '')
