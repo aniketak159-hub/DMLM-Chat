@@ -14,6 +14,7 @@ from functools import wraps
 
 import requests
 from flask import Flask, Response, jsonify, request, send_from_directory, session
+from flask_sqlalchemy import SQLAlchemy
 from werkzeug.security import generate_password_hash, check_password_hash
 
 BASEDIR = os.path.dirname(os.path.abspath(__file__))
@@ -23,47 +24,79 @@ UPLOAD_DIR = os.path.join(BASEDIR, 'uploads')
 USERS_FILE = os.path.join(BASEDIR, 'data', 'users.json')
 KIRA_BASE = 'https://kiraai.vn/api/v1'
 
-# Ensure folders exist
-os.makedirs(os.path.dirname(USERS_FILE), exist_ok=True)
+# ============================================================================
+# Database Configuration
+# ============================================================================
+app = Flask(__name__, static_folder=BASEDIR, static_url_path='')
+app.secret_key = os.environ.get('SECRET_KEY', 'dmlm-dev-secret-change-in-production')
 
-DEFAULT_CONFIG = {
-    'api_key': '',
-    'default_model': 'deepseek-v4.1-flash-1017-free',
-    'image_model': 'kira_35fbc41b272edf5df4c16e566d086ec1',
-    'port': 5000,
-}
+db_url = os.environ.get('DATABASE_URL')
+if db_url:
+    # Render provides postgres:// urls, which SQLAlchemy needs as postgresql://
+    if db_url.startswith('postgres://'):
+        db_url = db_url.replace('postgres://', 'postgresql://', 1)
+else:
+    db_url = f"sqlite:///{os.path.join(BASEDIR, 'dmlm.db')}"
 
-MODELS = [
-    'deepseek-v4.1-flash-1017-free',
-    'deepseek-v4-flash-sale',
-    'deepseek-v4-aoi',
-    'claude-3.5-sonnet',
-    'qwen4-max-free'
-]
+app.config['SQLALCHEMY_DATABASE_URI'] = db_url
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+db = SQLAlchemy(app)
 
-# Ensure folders exist
-os.makedirs(SESSIONS_DIR, exist_ok=True)
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+# ============================================================================
+# Database Models
+# ============================================================================
+class User(db.Model):
+    __tablename__ = 'users'
+    id = db.Column(db.Integer, primary_key=True)
+    username = db.Column(db.String(80), unique=True, nullable=False, index=True)
+    password_hash = db.Column(db.String(256), nullable=False)
+    is_admin = db.Column(db.Boolean, default=False)
+    created = db.Column(db.BigInteger, default=lambda: int(time.time() * 1000))
+
+    def to_dict(self):
+        return {
+            'username': self.username,
+            'is_admin': self.is_admin,
+            'created': self.created
+        }
+
+class ChatSession(db.Model):
+    __tablename__ = 'chat_sessions'
+    id = db.Column(db.String(128), primary_key=True) # sid
+    title = db.Column(db.String(256), default='New chat')
+    messages = db.Column(db.Text, default='[]') # JSON string
+    model = db.Column(db.String(128))
+    files = db.Column(db.Text, default='[]') # JSON string
+    username = db.Column(db.String(80), nullable=True, index=True)
+    ts = db.Column(db.BigInteger, default=lambda: int(time.time() * 1000))
+
+    def to_dict(self):
+        try: msgs = json.loads(self.messages) if self.messages else []
+        except: msgs = []
+        try: fls = json.loads(self.files) if self.files else []
+        except: fls = []
+        res = {
+            'id': self.id,
+            'title': self.title,
+            'messages': msgs,
+            'ts': self.ts,
+            'model': self.model,
+            'files': fls
+        }
+        if self.username:
+            res['username'] = self.username
+        return res
 
 # ============================================================================
 # User helpers
 # ============================================================================
-def _load_users():
-    try:
-        with open(USERS_FILE) as f:
-            return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
-        return {}
-
-def _save_users(users):
-    with open(USERS_FILE, 'w') as f:
-        json.dump(users, f, indent=2)
+def _load_user(username):
+    return User.query.filter_by(username=username).first()
 
 def _get_current_user():
     """Get the currently logged-in user from session."""
     if 'username' in session:
-        users = _load_users()
-        return users.get(session['username'])
+        return _load_user(session['username'])
     return None
 
 def login_required(f):
@@ -82,7 +115,7 @@ def admin_required(f):
         if 'username' not in session:
             return jsonify({'error': 'Authentication required'}), 401
         user = _get_current_user()
-        if not user or not user.get('is_admin', False):
+        if not user or not user.is_admin:
             return jsonify({'error': 'Admin access required'}), 403
         return f(*args, **kwargs)
     return decorated_function
@@ -90,6 +123,21 @@ def admin_required(f):
 # ============================================================================
 # Config / API key
 # ============================================================================
+DEFAULT_CONFIG = {
+    'api_key': '',
+    'default_model': 'deepseek-v4.1-flash-1017-free',
+    'image_model': 'kira_35fbc41b272edf5df4c16e566d086ec1',
+    'port': 5000,
+}
+
+MODELS = [
+    'deepseek-v4.1-flash-1017-free',
+    'deepseek-v4-flash-sale',
+    'deepseek-v4-aoi',
+    'claude-3.5-sonnet',
+    'qwen4-max-free'
+]
+
 def load_config():
     try:
         with open(CONFIG_FILE) as f:
@@ -118,74 +166,107 @@ KIRA_KEY = get_api_key()
 CONFIG = load_config()
 PORT = int(os.environ.get('PORT') or CONFIG.get('port') or 5000)
 
-app = Flask(__name__, static_folder=BASEDIR, static_url_path='')
-app.secret_key = os.environ.get('SECRET_KEY', 'dmlm-dev-secret-change-in-production')
-
-# Initialize admin user if not exists
-def _init_admin():
-    users = _load_users()
-    if 'admin' not in users:
-        users['admin'] = {
-            'username': 'admin',
-            'password_hash': generate_password_hash('admin123'),
-            'is_admin': True,
-            'created': int(time.time() * 1000)
-        }
-        _save_users(users)
-
-_init_admin()
-
 # ============================================================================
-# Session helpers
+# Database Helpers & Migration
 # ============================================================================
-def _sanitize_title(title):
-    # Remove non-alphanumeric characters, replace spaces with underscores, and limit length
-    sanitized = re.sub(r'[^a-zA-Z0-9\s-]', '', title)
-    sanitized = re.sub(r'\s+', '_', sanitized).strip('_')
-    return sanitized or 'New_chat'
+def _load_session(session_id):
+    s = ChatSession.query.filter_by(id=session_id).first()
+    return s.to_dict() if s else None
 
-def _find_session_file(session_id):
-    # Find any file starting with session_id_
-    pattern = os.path.join(SESSIONS_DIR, f'{session_id}_*.json')
-    matches = glob.glob(pattern)
-    if matches:
-        return matches[0]
-    # Fallback for old files without title suffix
-    return os.path.join(SESSIONS_DIR, f'{session_id}.json')
+def _save_session(session_id, data):
+    s = ChatSession.query.filter_by(id=session_id).first()
+    msgs_json = json.dumps(data.get('messages', []))
+    files_json = json.dumps(data.get('files', []))
+    title = data.get('title', 'New chat')
+    ts = data.get('ts') or int(time.time() * 1000)
+    model = data.get('model', CONFIG.get('default_model'))
+    username = data.get('username')
 
-def _session_path(session_id):
-    return _find_session_file(session_id)
+    if not s:
+        s = ChatSession(
+            id=session_id,
+            title=title,
+            messages=msgs_json,
+            model=model,
+            files=files_json,
+            username=username,
+            ts=ts
+        )
+        db.session.add(s)
+    else:
+        s.title = title
+        s.messages = msgs_json
+        s.model = model
+        s.files = files_json
+        s.ts = ts
+        if username:
+            s.username = username
 
-def _load_session_file(session_id):
-    path = _find_session_file(session_id)
-    try:
-        with open(path) as f: return json.load(f)
-    except: return None
+    db.session.commit()
 
-def _save_session_file(session_id, data):
-    new_title = _sanitize_title(data.get('title', 'New_chat'))
-    new_path = os.path.join(SESSIONS_DIR, f'{session_id}_{new_title}.json')
-
-    old_path = _find_session_file(session_id)
-
-    with open(new_path, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=2)
-
-    # If the filename changed (title changed), remove the old one
-    if old_path != new_path and os.path.exists(old_path):
-        try: os.remove(old_path)
-        except: pass
+def _delete_session(session_id):
+    s = ChatSession.query.filter_by(id=session_id).first()
+    if s:
+        db.session.delete(s)
+        db.session.commit()
 
 def _list_sessions():
-    sessions = {}
-    for path in glob.glob(os.path.join(SESSIONS_DIR, '*.json')):
-        try:
-            with open(path) as f:
-                data = json.load(f)
-            sid = data.get('id') or os.path.basename(path)[:-5]
-            sessions[sid] = data
-        except: continue
-    return sessions
+    sessions = ChatSession.query.order_by(ChatSession.ts.desc()).all()
+    return {s.id: s.to_dict() for s in sessions}
+
+def _init_db_and_migrate():
+    with app.app_context():
+        db.create_all()
+        # Default admin check
+        if not User.query.filter_by(username='admin').first():
+            admin_user = User(
+                username='admin',
+                password_hash=generate_password_hash('admin123'),
+                is_admin=True,
+                created=int(time.time() * 1000)
+            )
+            db.session.add(admin_user)
+            db.session.commit()
+
+        # Migrate users.json if exists
+        if os.path.exists(USERS_FILE):
+            try:
+                with open(USERS_FILE) as f:
+                    users_data = json.load(f)
+                for uname, udata in users_data.items():
+                    if not User.query.filter_by(username=uname).first():
+                        u = User(
+                            username=uname,
+                            password_hash=udata.get('password_hash'),
+                            is_admin=udata.get('is_admin', False),
+                            created=udata.get('created', int(time.time() * 1000))
+                        )
+                        db.session.add(u)
+                db.session.commit()
+                # Rename instead of delete to be safe
+                os.rename(USERS_FILE, USERS_FILE + '.bak')
+            except Exception as e:
+                print(f"Error migrating users.json: {e}")
+
+        # Migrate sessions/*.json if exists
+        migration_count = 0
+        for path in glob.glob(os.path.join(SESSIONS_DIR, '*.json')):
+            if path.endswith('.json'):
+                try:
+                    with open(path, encoding='utf-8') as f:
+                        sdata = json.load(f)
+                    sid = sdata.get('id') or os.path.basename(path)[:-5]
+                    if not ChatSession.query.filter_by(id=sid).first():
+                        _save_session(sid, sdata)
+                        migration_count += 1
+                    # Move to bak
+                    os.rename(path, path + '.bak')
+                except Exception as e:
+                    print(f"Error migrating session file {path}: {e}")
+        if migration_count > 0:
+            print(f"Migrated {migration_count} session files to database.")
+
+_init_db_and_migrate()
 
 # ============================================================================
 # API Endpoints
@@ -222,17 +303,17 @@ def signup():
     if len(password) < 6:
         return jsonify({'error': 'Password must be at least 6 characters'}), 400
 
-    users = _load_users()
-    if username in users:
+    if User.query.filter_by(username=username).first():
         return jsonify({'error': 'Username already exists'}), 409
 
-    users[username] = {
-        'username': username,
-        'password_hash': generate_password_hash(password),
-        'is_admin': False,
-        'created': int(time.time() * 1000)
-    }
-    _save_users(users)
+    new_user = User(
+        username=username,
+        password_hash=generate_password_hash(password),
+        is_admin=False,
+        created=int(time.time() * 1000)
+    )
+    db.session.add(new_user)
+    db.session.commit()
 
     session['username'] = username
     return jsonify({'ok': True, 'username': username}), 201
@@ -245,13 +326,12 @@ def login():
     if not username or not password:
         return jsonify({'error': 'Username and password required'}), 400
 
-    users = _load_users()
-    user = users.get(username)
-    if not user or not check_password_hash(user['password_hash'], password):
+    user = User.query.filter_by(username=username).first()
+    if not user or not check_password_hash(user.password_hash, password):
         return jsonify({'error': 'Invalid username or password'}), 401
 
     session['username'] = username
-    return jsonify({'ok': True, 'username': username, 'is_admin': user.get('is_admin', False)})
+    return jsonify({'ok': True, 'username': username, 'is_admin': user.is_admin})
 
 @app.route('/api/logout', methods=['POST'])
 def logout():
@@ -265,8 +345,8 @@ def me():
         return jsonify({'logged_in': False})
     return jsonify({
         'logged_in': True,
-        'username': user['username'],
-        'is_admin': user.get('is_admin', False)
+        'username': user.username,
+        'is_admin': user.is_admin
     })
 
 # ============================================================================
@@ -276,90 +356,74 @@ def me():
 @login_required
 def admin_stats():
     user = _get_current_user()
-    if not user.get('is_admin', False):
+    if not user.is_admin:
         return jsonify({'error': 'Admin access required'}), 403
 
-    users = _load_users()
-    all_sessions = _list_sessions()
-
+    users = User.query.all()
     # Compute stats per user
-    user_stats = {}
-    for username, udata in users.items():
-        user_stats[username] = {
-            'username': username,
-            'is_admin': udata.get('is_admin', False),
-            'created': udata.get('created', 0),
-            'session_count': 0,
-            'total_messages': 0,
-            'last_active': 0
-        }
+    user_stats = []
+    total_msgs = 0
+    total_sess = ChatSession.query.count()
 
-    # Aggregate from sessions
-    for sid, sdata in all_sessions.items():
-        sess_user = sdata.get('username', 'unknown')
-        if sess_user not in user_stats:
-            user_stats[sess_user] = {
-                'username': sess_user,
-                'is_admin': False,
-                'created': 0,
-                'session_count': 0,
-                'total_messages': 0,
-                'last_active': 0
-            }
-        user_stats[sess_user]['session_count'] += 1
-        msgs = sdata.get('messages', [])
-        user_stats[sess_user]['total_messages'] += len(msgs)
-        sess_ts = sdata.get('ts', 0)
-        if sess_ts > user_stats[sess_user]['last_active']:
-            user_stats[sess_user]['last_active'] = sess_ts
+    for u in users:
+        # Get session count and total messages for this user
+        user_sessions = ChatSession.query.filter_by(username=u.username).all()
+        s_count = len(user_sessions)
+        m_count = 0
+        last_act = 0
+        for s in user_sessions:
+            try: msgs = json.loads(s.messages)
+            except: msgs = []
+            m_count += len(msgs)
+            if s.ts > last_act: last_act = s.ts
 
-    # Convert to list and sort by last_active desc
-    stats_list = list(user_stats.values())
-    stats_list.sort(key=lambda x: x['last_active'], reverse=True)
+        total_msgs += m_count
+        user_stats.append({
+            'username': u.username,
+            'is_admin': u.is_admin,
+            'created': u.created,
+            'session_count': s_count,
+            'total_messages': m_count,
+            'last_active': last_act
+        })
+
+    # Sort by last_active desc
+    user_stats.sort(key=lambda x: x['last_active'], reverse=True)
 
     totals = {
         'users': len(users),
-        'sessions': len(all_sessions),
-        'messages': sum(u['total_messages'] for u in stats_list)
+        'sessions': total_sess,
+        'messages': total_msgs
     }
 
-    return jsonify({'users': stats_list, 'totals': totals})
+    return jsonify({'users': user_stats, 'totals': totals})
 
 @app.route('/api/admin/users', methods=['GET'])
 @login_required
 def admin_users():
     user = _get_current_user()
-    if not user.get('is_admin', False):
+    if not user.is_admin:
         return jsonify({'error': 'Admin access required'}), 403
 
-    users = _load_users()
-    # Return safe user list (no password hashes)
-    safe_users = []
-    for udata in users.values():
-        safe_users.append({
-            'username': udata['username'],
-            'is_admin': udata.get('is_admin', False),
-            'created': udata.get('created', 0)
-        })
-    return jsonify({'users': safe_users})
+    users = User.query.all()
+    return jsonify({'users': [u.to_dict() for u in users]})
 
 @app.route('/sessions', methods=['GET'])
 @login_required
 def list_sessions_route():
     user = _get_current_user()
-    is_admin = user.get('is_admin', False)
+    is_admin = user.is_admin
     username = session['username']
 
-    all_sessions = _list_sessions()
-
     if is_admin:
-        # Admin sees all sessions
-        filtered = list(all_sessions.values())
+        sessions = ChatSession.query.order_by(ChatSession.ts.desc()).all()
     else:
         # Regular users see only their own sessions (or legacy unassigned)
-        filtered = [s for s in all_sessions.values() if s.get('username') == username or 'username' not in s]
+        sessions = ChatSession.query.filter(
+            (ChatSession.username == username) | (ChatSession.username == None)
+        ).order_by(ChatSession.ts.desc()).all()
 
-    return jsonify(sorted(filtered, key=lambda s: s.get('ts', 0), reverse=True))
+    return jsonify([s.to_dict() for s in sessions])
 
 @app.route('/sessions', methods=['POST'])
 @login_required
@@ -369,53 +433,56 @@ def create_session_route():
     session_data = {
         'id': sid,
         'title': data.get('title', 'New chat'),
-        'messages': data.get('messages', []),
+        'messages': [],
         'ts': int(time.time() * 1000),
         'model': data.get('model', CONFIG.get('default_model')),
         'files': [],
         'username': session['username']
     }
-    _save_session_file(sid, session_data)
+    _save_session(sid, session_data)
     return jsonify(session_data), 201
 
 @app.route('/sessions/<sid>', methods=['GET', 'PUT', 'DELETE'])
 @login_required
 def session_route(sid):
     user = _get_current_user()
-    is_admin = user.get('is_admin', False)
+    is_admin = user.is_admin
     username = session['username']
 
+    s = ChatSession.query.filter_by(id=sid).first()
+    if not s: return (jsonify({'error': 'Not found'}), 404)
+
+    # Check access
+    if not is_admin and s.username != username:
+        return (jsonify({'error': 'Not found'}), 404)
+
     if request.method == 'GET':
-        s = _load_session_file(sid)
-        if not s: return (jsonify({'error': 'Not found'}), 404)
-        # Check access
-        if not is_admin and s.get('username') != username:
-            return (jsonify({'error': 'Not found'}), 404)
-        return jsonify(s)
+        return jsonify(s.to_dict())
+
     if request.method == 'PUT':
-        s = _load_session_file(sid)
-        if not s: return jsonify({'error': 'Not found'}), 404
-        # Check access
-        if not is_admin and s.get('username') != username:
-            return jsonify({'error': 'Not found'}), 404
-        s.update({k: v for k, v in request.json.items() if k in ('title', 'messages', 'ts', 'model', 'files')})
-        _save_session_file(sid, s)
-        return jsonify(s)
+        data = request.json
+        s.title = data.get('title', s.title)
+        if 'messages' in data:
+            s.messages = json.dumps(data['messages'])
+        if 'ts' in data:
+            s.ts = data['ts']
+        if 'model' in data:
+            s.model = data['model']
+        if 'files' in data:
+            s.files = json.dumps(data['files'])
+        db.session.commit()
+        return jsonify(s.to_dict())
+
     if request.method == 'DELETE':
-        s = _load_session_file(sid)
-        if not s: return jsonify({'error': 'Not found'}), 404
-        # Check access
-        if not is_admin and s.get('username') != username:
-            return jsonify({'error': 'Not found'}), 404
-        try: os.remove(_session_path(sid))
-        except: pass
+        db.session.delete(s)
+        db.session.commit()
         return jsonify({'ok': True})
 
 @app.route('/upload', methods=['POST'])
 @login_required
 def upload_files():
     user = _get_current_user()
-    is_admin = user.get('is_admin', False)
+    is_admin = user.is_admin
     username = session['username']
 
     files = request.files.getlist('files')
@@ -427,22 +494,24 @@ def upload_files():
             f.save(os.path.join(UPLOAD_DIR, name))
             saved.append(name)
     if sid:
-        s = _load_session_file(sid)
+        s = ChatSession.query.filter_by(id=sid).first()
         if s:
             # Check access
-            if not is_admin and s.get('username') != username:
+            if not is_admin and s.username != username:
                 return jsonify({'error': 'Not found'}), 404
-            if 'files' not in s: s['files'] = []
+
+            fls = json.loads(s.files) if s.files else []
             for n in saved:
-                if n not in s['files']: s['files'].append(n)
-            _save_session_file(sid, s)
+                if n not in fls: fls.append(n)
+            s.files = json.dumps(fls)
+            db.session.commit()
     return jsonify({'ok': True, 'files': saved})
 
 @app.route('/v1/chat/completions', methods=['POST'])
 @login_required
 def chat_completions():
     user = _get_current_user()
-    is_admin = user.get('is_admin', False)
+    is_admin = user.is_admin
     username = session['username']
 
     data = request.json or {}
@@ -453,14 +522,16 @@ def chat_completions():
     # Inject file context
     file_context = ""
     if sid:
-        s = _load_session_file(sid)
+        s = ChatSession.query.filter_by(id=sid).first()
         if s:
             # Check access
-            if not is_admin and s.get('username') != username:
+            if not is_admin and s.username != username:
                 return jsonify({'error': 'Not found'}), 404
-            if s.get('files'):
+
+            fls = json.loads(s.files) if s.files else []
+            if fls:
                 file_context = "Context from uploaded files:\n"
-                for fname in s['files']:
+                for fname in fls:
                     fpath = os.path.join(UPLOAD_DIR, fname)
                     if not os.path.exists(fpath):
                         continue
